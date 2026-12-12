@@ -1,24 +1,34 @@
 <script setup>
-import { ref, onMounted } from "vue";
+import { onBeforeUnmount, onMounted, ref } from "vue";
 
-const tagline = ref("一言加载中......");
+const props = defineProps({
+  fallback: { type: String, default: "" },
+});
+
+const tagline = ref(props.fallback || "一言加载中......");
 const author = ref("");
+let request;
 
 onMounted(async () => {
+  request = new AbortController();
   try {
-    // const response = await fetch('https://api.honahec.cc/yiyan/get/');
-    // const data = await response.json();
-    // tagline.value = data.content;
-    // author.value = data.author;
+    const response = await fetch("https://memokeep.cc/api/koto/sentence/get/", {
+      signal: request.signal,
+    });
+    if (!response.ok) return;
 
-    const response = await fetch("https://memokeep.cc/api/koto/sentence/get/");
     const data = await response.json();
-    tagline.value = data.content;
-    author.value = data.author || data.source;
-  } catch (error) {
-    console.error("获取一言失败：", error);
+    if (typeof data?.content !== "string" || !data.content.trim()) return;
+
+    tagline.value = data.content.trim();
+    const attribution = data.author || data.source;
+    author.value = typeof attribution === "string" ? attribution.trim() : "";
+  } catch {
+    // Keep the fallback text if the request is interrupted or unavailable.
   }
 });
+
+onBeforeUnmount(() => request?.abort());
 </script>
 
 <template>
