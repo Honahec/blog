@@ -1,1 +1,0 @@
-import{Vr as e}from"./common-DutnxK0M.js";export{e as createArchitectureServices};

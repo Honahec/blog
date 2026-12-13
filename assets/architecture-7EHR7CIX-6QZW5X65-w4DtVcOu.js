@@ -1,0 +1,1 @@
+import{Vr as e}from"./common-DaiR2VJO.js";export{e as createArchitectureServices};
