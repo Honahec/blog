@@ -3,8 +3,12 @@ import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useDarkMode } from "vuepress-theme-plume/composables";
 
 type Point = [number, number];
+type PlanePose = { x: number; y: number; angle: number };
 
-const FLIGHT_DURATION = 1.6;
+const TAKEOFF_DURATION = 0.88;
+const RETURN_START = TAKEOFF_DURATION + 0.42;
+const RETURN_DURATION = 1.15;
+const FLIGHT_DURATION = RETURN_START + RETURN_DURATION;
 const canvas = ref<HTMLCanvasElement | null>(null);
 const isDark = useDarkMode();
 
@@ -108,20 +112,69 @@ function drawStream(
   ctx.stroke();
 }
 
-function drawPlane(
-  ctx: CanvasRenderingContext2D,
-  launch: number,
-  progress: number,
-) {
-  const size = Math.min(width, height) / 470;
+function curvePose(t: number, start: Point, first: Point, second: Point, end: Point): PlanePose {
+  const inverse = 1 - t;
+  const startWeight = inverse ** 3;
+  const firstWeight = 3 * inverse ** 2 * t;
+  const secondWeight = 3 * inverse * t ** 2;
+  const endWeight = t ** 3;
+  const dx = inverse ** 2 * (first[0] - start[0])
+    + 2 * inverse * t * (second[0] - first[0])
+    + t ** 2 * (end[0] - second[0]);
+  const dy = inverse ** 2 * (first[1] - start[1])
+    + 2 * inverse * t * (second[1] - first[1])
+    + t ** 2 * (end[1] - second[1]);
+
+  return {
+    x: startWeight * start[0] + firstWeight * first[0] + secondWeight * second[0] + endWeight * end[0],
+    y: startWeight * start[1] + firstWeight * first[1] + secondWeight * second[1] + endWeight * end[1],
+    angle: Math.atan2(dy, dx),
+  };
+}
+
+function planePose(elapsed: number, scale: number): PlanePose | null {
   const bob = Math.sin(time * 1.15) * height * 0.012;
-  const bank = Math.sin(progress * Math.PI * 2) * launch;
-  const x = width * (0.6 + launch * 0.19 + (pointerX - 0.57) * influence * 0.09);
-  const y = height * (0.49 - launch * 0.19 - bank * 0.07 + (pointerY - 0.48) * influence * 0.09);
+  const x = width * (0.6 + (pointerX - 0.57) * influence * 0.09);
+  const y = height * (0.49 + (pointerY - 0.48) * influence * 0.09) + bob;
+  const angle = -0.54 + (pointerX - 0.57) * influence * 0.23;
+  if (elapsed >= FLIGHT_DURATION) return { x, y, angle };
+
+  // Leave enough room beyond each edge for the entire silhouette.
+  const clearance = 125 * scale;
+  const slope = Math.tan(angle);
+
+  if (elapsed < TAKEOFF_DURATION) {
+    const lead = width * 0.16;
+    return curvePose(
+      (elapsed / TAKEOFF_DURATION) ** 1.65,
+      [x, y],
+      [x + lead, y + slope * lead],
+      [width * 0.95, height * 0.15],
+      [width + clearance, height * 0.02],
+    );
+  }
+
+  if (elapsed < RETURN_START) return null;
+
+  const remaining = (FLIGHT_DURATION - elapsed) / RETURN_DURATION;
+  const lead = width * 0.19;
+  return curvePose(
+    1 - remaining ** 2.3,
+    [-clearance, height * 0.84],
+    [width * 0.14, height * 0.87],
+    [x - lead, y - slope * lead],
+    [x, y],
+  );
+}
+
+function drawPlane(ctx: CanvasRenderingContext2D, elapsed: number) {
+  const size = Math.min(width, height) / 470;
+  const pose = planePose(elapsed, size);
+  if (!pose) return;
 
   ctx.save();
-  ctx.translate(x, y + bob);
-  ctx.rotate(-0.54 + (pointerX - 0.57) * influence * 0.23 - bank * 0.34);
+  ctx.translate(pose.x, pose.y);
+  ctx.rotate(pose.angle);
   ctx.scale(size, size);
   ctx.lineJoin = "round";
 
@@ -169,8 +222,9 @@ function paint() {
   if (!context || !wind) return;
 
   const ctx = context;
-  const progress = Math.min(1, Math.max(0, (time - launchAt) / FLIGHT_DURATION));
-  const launch = Math.sin(progress * Math.PI) ** 2;
+  const elapsed = time - launchAt;
+  const progress = Math.min(1, elapsed / FLIGHT_DURATION);
+  const gust = Math.sin(progress * Math.PI) ** 2;
   const lineCount = width < 440 ? 29 : 39;
 
   ctx.clearRect(0, 0, width, height);
@@ -182,7 +236,7 @@ function paint() {
     const line = row / (lineCount - 1) - 0.5;
     ctx.globalAlpha = row % 6 === 0 ? 0.42 : 0.22 + Math.cos(line * Math.PI) * 0.1;
     ctx.lineWidth = row % 6 === 0 ? 1 : 0.7;
-    drawStream(ctx, line, launch, 0, 1, 68);
+    drawStream(ctx, line, gust, 0, 1, 68);
   }
 
   ctx.strokeStyle = accent;
@@ -191,17 +245,17 @@ function paint() {
 
   for (const tracer of tracers) {
     const end = (tracer.start + time * tracer.speed) % 1;
-    const start = Math.max(0, end - 0.04 - launch * 0.055);
+    const start = Math.max(0, end - 0.04 - gust * 0.055);
     ctx.globalAlpha = Math.sin(end * Math.PI) * 0.9;
-    drawStream(ctx, tracer.line, launch, start, end, 8);
-    const [x, y] = flightPoint(end, tracer.line, launch);
+    drawStream(ctx, tracer.line, gust, start, end, 8);
+    const [x, y] = flightPoint(end, tracer.line, gust);
     ctx.beginPath();
     ctx.arc(x, y, 1.9, 0, Math.PI * 2);
     ctx.fill();
   }
 
   ctx.restore();
-  drawPlane(ctx, launch, progress);
+  drawPlane(ctx, elapsed);
 }
 
 function animate(now: number) {
